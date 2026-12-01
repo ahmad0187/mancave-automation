@@ -1,0 +1,141 @@
+import "server-only";
+import crypto from "node:crypto";
+import { config, env, integrationStatus } from "../env";
+import { fetchWithTimeout, networkFailure, type SendResult } from "./types";
+
+const GRAPH = "https://graph.facebook.com";
+
+export function whatsappSimulated(): boolean {
+  return integrationStatus().whatsapp.mock;
+}
+
+function creds() {
+  const e = env();
+  return {
+    phoneNumberId: e.WHATSAPP_PHONE_NUMBER_ID!,
+    wabaId: e.WHATSAPP_BUSINESS_ACCOUNT_ID!,
+    token: e.WHATSAPP_ACCESS_TOKEN!,
+    base: `${GRAPH}/${config.graphVersion()}`,
+  };
+}
+
+// https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes
+const TRANSIENT_CODES = new Set([1, 2, 4, 17, 341, 80007, 130429, 131000, 131016, 131048, 131056, 133004]);
+const FATAL_CODES = new Set([0, 3, 10, 190, 200, 368, 131031, 131042, 131045, 131052, 133010]);
+
+type GraphError = { error?: { message?: string; code?: number; error_subcode?: number; error_data?: { details?: string } } };
+
+function classify(status: number, body: GraphError): { kind: "transient" | "permanent" | "fatal"; code: string; message: string } {
+  const code = body.error?.code;
+  const message = [body.error?.message, body.error?.error_data?.details].filter(Boolean).join(" — ") || `HTTP ${status}`;
+  const c = code !== undefined ? String(code) : `http_${status}`;
+  if (code !== undefined && FATAL_CODES.has(code)) return { kind: "fatal", code: c, message };
+  if (status === 429 || status >= 500 || (code !== undefined && TRANSIENT_CODES.has(code))) return { kind: "transient", code: c, message };
+  if (status === 401 || status === 403) return { kind: "fatal", code: c, message };
+  return { kind: "permanent", code: c, message };
+}
+
+export type TemplateSend = {
+  to: string; // E.164
+  templateName: string;
+  language: string;
+  bodyParams: string[];
+};
+
+export async function sendTemplate(msg: TemplateSend): Promise<SendResult> {
+  if (whatsappSimulated()) {
+    return { ok: true, providerMessageId: `sim_wa_${crypto.randomUUID()}`, simulated: true };
+  }
+  const c = creds();
+  const payload = {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: msg.to.replace(/^\+/, ""),
+    type: "template",
+    template: {
+      name: msg.templateName,
+      language: { code: msg.language },
+      ...(msg.bodyParams.length
+        ? { components: [{ type: "body", parameters: msg.bodyParams.map((text) => ({ type: "text", text: text || "-" })) }] }
+        : {}),
+    },
+  };
+  try {
+    const res = await fetchWithTimeout(`${c.base}/${c.phoneNumberId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${c.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = (await res.json().catch(() => ({}))) as GraphError & { messages?: { id: string }[] };
+    if (res.ok && body.messages?.[0]?.id) return { ok: true, providerMessageId: body.messages[0].id, simulated: false };
+    return { ok: false, ...classify(res.status, body) };
+  } catch (err) {
+    return networkFailure(err);
+  }
+}
+
+export async function testConnection(): Promise<{ ok: boolean; simulated: boolean; message: string; details?: Record<string, unknown> }> {
+  if (whatsappSimulated()) {
+    const s = integrationStatus().whatsapp;
+    return {
+      ok: false,
+      simulated: true,
+      message: s.missing.length ? `Simulation mode — set ${s.missing.join(", ")} to connect to Meta.` : "Simulation mode is forced by PROVIDER_MOCK_MODE=true.",
+    };
+  }
+  const c = creds();
+  try {
+    const res = await fetchWithTimeout(
+      `${c.base}/${c.phoneNumberId}?fields=display_phone_number,verified_name,quality_rating,code_verification_status,throughput`,
+      { headers: { Authorization: `Bearer ${c.token}` } },
+    );
+    const body = (await res.json().catch(() => ({}))) as GraphError & Record<string, unknown>;
+    if (!res.ok) return { ok: false, simulated: false, message: `Meta rejected the request: ${classify(res.status, body).message}` };
+    return {
+      ok: true,
+      simulated: false,
+      message: `Connected to ${body.verified_name ?? "WhatsApp number"} (${body.display_phone_number ?? "unknown"})`,
+      details: {
+        displayPhoneNumber: body.display_phone_number,
+        verifiedName: body.verified_name,
+        qualityRating: body.quality_rating,
+        verificationStatus: body.code_verification_status,
+      },
+    };
+  } catch (err) {
+    return { ok: false, simulated: false, message: networkFailure(err).message };
+  }
+}
+
+export type MetaTemplate = {
+  id: string;
+  name: string;
+  language: string;
+  status: string;
+  category: string;
+  components: { type: string; text?: string; format?: string }[];
+};
+
+export async function fetchTemplates(): Promise<MetaTemplate[]> {
+  const c = creds();
+  const out: MetaTemplate[] = [];
+  let url: string | undefined = `${c.base}/${c.wabaId}/message_templates?fields=id,name,language,status,category,components&limit=100`;
+  for (let page = 0; url && page < 20; page++) {
+    const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${c.token}` } });
+    const body = (await res.json().catch(() => ({}))) as GraphError & { data?: MetaTemplate[]; paging?: { next?: string } };
+    if (!res.ok) throw new Error(`Meta rejected the template request: ${classify(res.status, body).message}`);
+    out.push(...(body.data ?? []));
+    url = body.paging?.next;
+  }
+  return out;
+}
+
+/** Verifies X-Hub-Signature-256 against the raw request body. */
+export function verifyMetaSignature(rawBody: string, header: string | null): boolean {
+  const secret = env().META_APP_SECRET;
+  if (!secret || !header?.startsWith("sha256=")) return false;
+  const expected = crypto.createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
+  const given = header.slice(7);
+  if (given.length !== expected.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(given, "hex"), Buffer.from(expected, "hex"));
+}
