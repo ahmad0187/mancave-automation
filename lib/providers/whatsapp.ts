@@ -9,12 +9,15 @@ export function whatsappSimulated(): boolean {
   return integrationStatus().whatsapp.mock;
 }
 
+// hPanel values sometimes carry stray spaces or quotes, which Meta rejects as "Invalid parameter".
+const clean = (v: string | undefined) => (v ?? "").trim().replace(/^["']|["']$/g, "").trim();
+
 function creds() {
   const e = env();
   return {
-    phoneNumberId: e.WHATSAPP_PHONE_NUMBER_ID!,
-    wabaId: e.WHATSAPP_BUSINESS_ACCOUNT_ID!,
-    token: e.WHATSAPP_ACCESS_TOKEN!,
+    phoneNumberId: clean(e.WHATSAPP_PHONE_NUMBER_ID),
+    wabaId: clean(e.WHATSAPP_BUSINESS_ACCOUNT_ID),
+    token: clean(e.WHATSAPP_ACCESS_TOKEN),
     base: `${GRAPH}/${config.graphVersion()}`,
   };
 }
@@ -23,11 +26,16 @@ function creds() {
 const TRANSIENT_CODES = new Set([1, 2, 4, 17, 341, 80007, 130429, 131000, 131016, 131048, 131056, 133004]);
 const FATAL_CODES = new Set([0, 3, 10, 190, 200, 368, 131031, 131042, 131045, 131052, 133010]);
 
-type GraphError = { error?: { message?: string; code?: number; error_subcode?: number; error_data?: { details?: string } } };
+type GraphError = {
+  error?: { message?: string; code?: number; error_subcode?: number; error_user_title?: string; error_user_msg?: string; error_data?: { details?: string } };
+};
 
 function classify(status: number, body: GraphError): { kind: "transient" | "permanent" | "fatal"; code: string; message: string } {
   const code = body.error?.code;
-  const message = [body.error?.message, body.error?.error_data?.details].filter(Boolean).join(" — ") || `HTTP ${status}`;
+  const e = body.error;
+  const parts = [e?.message, e?.error_user_msg, e?.error_data?.details].filter(Boolean);
+  const codes = [e?.code !== undefined ? `code ${e.code}` : "", e?.error_subcode ? `subcode ${e.error_subcode}` : ""].filter(Boolean).join(", ");
+  const message = (parts.join(" — ") || `HTTP ${status}`) + (codes ? ` (${codes})` : "");
   const c = code !== undefined ? String(code) : `http_${status}`;
   if (code !== undefined && FATAL_CODES.has(code)) return { kind: "fatal", code: c, message };
   if (status === 429 || status >= 500 || (code !== undefined && TRANSIENT_CODES.has(code))) return { kind: "transient", code: c, message };
@@ -123,7 +131,12 @@ export async function fetchTemplates(): Promise<MetaTemplate[]> {
   for (let page = 0; url && page < 20; page++) {
     const res = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${c.token}` } });
     const body = (await res.json().catch(() => ({}))) as GraphError & { data?: MetaTemplate[]; paging?: { next?: string } };
-    if (!res.ok) throw new Error(`Meta rejected the template request: ${classify(res.status, body).message}`);
+    if (!res.ok) {
+      const hint = page === 0 && body.error?.code === 100
+        ? ` Check WHATSAPP_BUSINESS_ACCOUNT_ID (now "${c.wabaId}") — it must be the WhatsApp Business Account ID from Meta's API Setup page, not the Business portfolio, app or phone number ID.`
+        : "";
+      throw new Error(`Meta rejected the template request: ${classify(res.status, body).message}.${hint}`);
+    }
     out.push(...(body.data ?? []));
     url = body.paging?.next;
   }
