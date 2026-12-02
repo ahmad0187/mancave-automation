@@ -133,7 +133,7 @@ export async function fetchTemplates(): Promise<MetaTemplate[]> {
     const body = (await res.json().catch(() => ({}))) as GraphError & { data?: MetaTemplate[]; paging?: { next?: string } };
     if (!res.ok) {
       const hint = page === 0 && body.error?.code === 100
-        ? ` Check WHATSAPP_BUSINESS_ACCOUNT_ID (now "${c.wabaId}") — it must be the WhatsApp Business Account ID from Meta's API Setup page, not the Business portfolio, app or phone number ID.`
+        ? ` Check WHATSAPP_BUSINESS_ACCOUNT_ID (now "${c.wabaId}"). Under Meta's new account model it must be the Messaging account ID (Business settings → Accounts → Messaging accounts), not the WhatsApp account, Business portfolio, app or phone number ID.`
         : "";
       throw new Error(`Meta rejected the template request: ${classify(res.status, body).message}.${hint}`);
     }
@@ -167,7 +167,9 @@ async function graphPost<T>(url: string, token: string, payload: unknown, what: 
     const sub = body.error?.error_subcode;
     const hint = sub === 2388023 || sub === 2388024
       ? " A template with this name already exists at Meta (or was deleted recently). Use a different Meta template name."
-      : "";
+      : sub === 2388339
+        ? " WHATSAPP_BUSINESS_ACCOUNT_ID must be the Messaging account ID (Business settings → Accounts → Messaging accounts), not the WhatsApp account ID."
+        : "";
     throw new Error(`Meta rejected the ${what}: ${classify(res.status, body).message}.${hint}`);
   }
   return body;
