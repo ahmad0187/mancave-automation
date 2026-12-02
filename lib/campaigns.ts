@@ -182,7 +182,7 @@ export async function launchCheck(c: CampaignRow): Promise<LaunchCheck> {
     else {
       if (t.meta_status !== "APPROVED") {
         if (simulated) warnings.push(`Template “${t.name}” is ${t.meta_status} at Meta. Allowed only because this is a simulation.`);
-        else problems.push(`Template “${t.name}” is ${t.meta_status} at Meta. Only APPROVED templates can be sent. Use “Sync from Meta” on the Templates page to refresh its status.`);
+        else problems.push(`Template “${t.name}” is ${t.meta_status} at Meta. Only APPROVED templates can be sent. Open the template and use “Check approval status”, or wait for the automatic update.`);
       }
       if (t.meta_param_mapping.length !== positionalCount(t.body)) problems.push(`Template “${t.name}” has unmapped placeholders. Edit the template and choose a customer field for each {{n}}.`);
       if (t.status === "archived") problems.push("The selected template is archived.");

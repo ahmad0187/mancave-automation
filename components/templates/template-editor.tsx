@@ -2,7 +2,7 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Trash2 } from "lucide-react";
+import { RefreshCw, Send, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
@@ -14,6 +14,7 @@ import { AiAssistant } from "@/components/ai/ai-assistant";
 import { EmailPreview, WhatsAppBubble, renderPositional } from "./previews";
 import { api, ClientApiError } from "@/lib/client/api";
 import { VARIABLES } from "@/lib/personalize";
+import { WHATSAPP_EXAMPLES, toMetaName } from "@/lib/template-examples";
 
 export type TemplateValues = {
   name: string;
@@ -36,7 +37,9 @@ export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; i
   const [v, setV] = useState(initial);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<false | "save" | "submit" | "refresh">(false);
+  const [metaNameTouched, setMetaNameTouched] = useState(!!initial.meta_template_name);
+  const live = ["APPROVED", "PENDING", "IN_APPEAL"].includes(metaStatus ?? "");
   const set = <K extends keyof TemplateValues>(k: K, val: TemplateValues[K]) => setV((s) => ({ ...s, [k]: val }));
   const placeholders = useMemo(() => {
     let max = 0;
@@ -45,21 +48,59 @@ export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; i
   }, [v.body]);
   const mapping = Array.from({ length: placeholders }, (_, i) => v.meta_param_mapping[i] ?? "first_name");
 
-  async function save() {
-    setBusy(true);
+  async function save(submit = false) {
+    setBusy(submit ? "submit" : "save");
     setFields({});
     setError(null);
+    let savedId = id;
     try {
       const body = { ...v, meta_param_mapping: v.channel === "whatsapp" ? mapping : [] };
       const r = await api<{ id?: number }>(id ? `/api/templates/${id}` : "/api/templates", { method: id ? "PUT" : "POST", body });
-      toast.success("Template saved");
-      router.push(`/templates${id || r.id ? "" : ""}`);
-      router.refresh();
+      savedId = id ?? r.id;
+      if (!submit) {
+        toast.success("Template saved");
+        router.push("/templates");
+        router.refresh();
+        return;
+      }
     } catch (e) {
       setError((e as Error).message);
       if (e instanceof ClientApiError) setFields(e.fields ?? {});
       setBusy(false);
+      return;
     }
+    try {
+      const r = await api<{ status: string; message: string }>(`/api/templates/${savedId}/submit`, { method: "POST" });
+      toast.success(r.message);
+      router.push("/templates");
+      router.refresh();
+    } catch (e) {
+      // The template is saved; stay on it so the problem can be fixed and re-submitted.
+      setError(`Saved, but not submitted: ${(e as Error).message}`);
+      if (!id && savedId) router.replace(`/templates/${savedId}`);
+      router.refresh();
+      setBusy(false);
+    }
+  }
+  async function refreshStatus() {
+    setBusy("refresh");
+    try {
+      const r = await api<{ status: string; reason?: string }>(`/api/templates/${id}/refresh`, { method: "POST" });
+      const label = r.status.replace(/_/g, " ").toLowerCase();
+      if (r.status === "REJECTED") toast.error(`Rejected by Meta${r.reason ? `: ${r.reason.replace(/_/g, " ").toLowerCase()}` : ""}. Edit the text and submit again.`);
+      else toast.success(`Meta status: ${label}`);
+      router.refresh();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function applyExample(key: string) {
+    const ex = WHATSAPP_EXAMPLES.find((x) => x.key === key);
+    if (!ex) return;
+    setV((s) => ({ ...s, name: ex.name, body: ex.body, meta_template_name: ex.meta_template_name, meta_category: ex.meta_category, meta_param_mapping: ex.meta_param_mapping }));
+    setMetaNameTouched(true);
   }
   function insertVar(name: string, target: "subject" | "body" | "html_body") {
     set(target, `${v[target]}{{${name}}}`);
@@ -71,7 +112,16 @@ export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; i
         {error && <Alert tone="error">{error}</Alert>}
         <Card>
           <CardContent className="grid gap-4 p-5 sm:grid-cols-2">
-            <Field label="Template name" error={fields.name}><Input value={v.name} onChange={(e) => set("name", e.target.value)} maxLength={150} /></Field>
+            <Field label="Template name" error={fields.name}>
+              <Input
+                value={v.name}
+                maxLength={150}
+                onChange={(e) => {
+                  const name = e.target.value;
+                  setV((s) => ({ ...s, name, ...(v.channel === "whatsapp" && !id && !metaNameTouched ? { meta_template_name: toMetaName(name) } : {}) }));
+                }}
+              />
+            </Field>
             <Field label="Channel">
               <NativeSelect value={v.channel} disabled={!!id} onChange={(e) => set("channel", e.target.value as "whatsapp" | "email")}>
                 <option value="whatsapp">WhatsApp</option>
@@ -89,6 +139,21 @@ export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; i
           </CardContent>
         </Card>
 
+        {v.channel === "whatsapp" && !id && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Start from an example</CardTitle>
+              <CardDescription>Ready-made Man Cave messages. Pick one, change the offer details to your real promotion, then submit.</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap gap-2">
+              {WHATSAPP_EXAMPLES.map((ex) => (
+                <Button key={ex.key} type="button" size="sm" variant={v.meta_template_name === ex.meta_template_name ? "default" : "secondary"} onClick={() => applyExample(ex.key)}>
+                  {ex.label}
+                </Button>
+              ))}
+            </CardContent>
+          </Card>
+        )}
         {v.channel === "email" ? (
           <Card>
             <CardHeader>
@@ -118,12 +183,14 @@ export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; i
         ) : (
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2">Meta template {metaStatus && <Badge variant={metaStatus === "APPROVED" ? "success" : metaStatus === "REJECTED" ? "destructive" : "warning"}>{metaStatus.replace(/_/g, " ")}</Badge>}</CardTitle>
-              <CardDescription>Create and submit the template in Meta WhatsApp Manager first. Then enter the exact name, language and body here and use “Sync from Meta” to fetch its approval status — it is never assumed.</CardDescription>
+              <CardTitle className="flex items-center gap-2">WhatsApp message {metaStatus && <Badge variant={metaStatus === "APPROVED" ? "success" : metaStatus === "REJECTED" ? "destructive" : "warning"}>{metaStatus.replace(/_/g, " ")}</Badge>}</CardTitle>
+              <CardDescription>
+                Write the message here and click <strong>Save &amp; submit to Meta</strong>. WhatsApp requires Meta to approve business messages before they can be sent; approval usually takes minutes and the status updates here automatically.
+              </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4 sm:grid-cols-3">
-              <Field label="Meta template name" error={fields.meta_template_name} className="sm:col-span-3" hint="Lowercase with underscores, exactly as in WhatsApp Manager, e.g. weekend_offer">
-                <Input value={v.meta_template_name} onChange={(e) => set("meta_template_name", e.target.value.toLowerCase())} maxLength={512} />
+              <Field label="Meta template name" error={fields.meta_template_name} className="sm:col-span-3" hint="Filled in from the template name. Lowercase letters, numbers and underscores; must be unique at Meta.">
+                <Input value={v.meta_template_name} onChange={(e) => { setMetaNameTouched(true); set("meta_template_name", e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_")); }} maxLength={512} />
               </Field>
               <Field label="Language code" error={fields.meta_language}><Input value={v.meta_language} onChange={(e) => set("meta_language", e.target.value)} placeholder="en_US" /></Field>
               <Field label="Category">
@@ -133,7 +200,7 @@ export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; i
                   <option value="AUTHENTICATION">Authentication</option>
                 </NativeSelect>
               </Field>
-              <Field label="Template body" error={fields.body} className="sm:col-span-3" hint="Paste the approved body text, with Meta placeholders {{1}}, {{2}}…">
+              <Field label="Message text" error={fields.body} className="sm:col-span-3" hint="Use {{1}}, {{2}}… for personal details (choose the field below). Don't start or end the text with a placeholder. Max 1024 characters.">
                 <Textarea rows={7} value={v.body} onChange={(e) => set("body", e.target.value)} />
               </Field>
               {placeholders > 0 && (
@@ -173,7 +240,15 @@ export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; i
               trigger={(open) => <Button variant="outline" onClick={open}><Trash2 /> Delete</Button>}
             />
           ) : <span />}
-          <Button onClick={save} loading={busy}>Save template</Button>
+          <div className="flex flex-wrap justify-end gap-2">
+            {v.channel === "whatsapp" && id && metaStatus && metaStatus !== "NOT_SUBMITTED" && (
+              <Button variant="outline" onClick={refreshStatus} loading={busy === "refresh"} disabled={!!busy && busy !== "refresh"}><RefreshCw /> Check approval status</Button>
+            )}
+            <Button variant={v.channel === "whatsapp" && !live ? "outline" : "default"} onClick={() => save(false)} loading={busy === "save"} disabled={!!busy && busy !== "save"}>Save{v.channel === "whatsapp" && !live ? " draft" : " template"}</Button>
+            {v.channel === "whatsapp" && !live && (
+              <Button onClick={() => save(true)} loading={busy === "submit"} disabled={!!busy && busy !== "submit"}><Send /> Save &amp; submit to Meta</Button>
+            )}
+          </div>
         </div>
       </div>
       <div className="space-y-6 lg:col-span-2">

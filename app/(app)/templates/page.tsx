@@ -38,7 +38,7 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
           )
         }
       />
-      {!wa.configured && <Alert tone="info" className="mb-4">WhatsApp approval statuses come from Meta. Connect WhatsApp in Settings, then use “Sync from Meta”.</Alert>}
+      {!wa.configured && <Alert tone="info" className="mb-4">Connect WhatsApp in Settings to submit WhatsApp templates to Meta from this app.</Alert>}
       <div className="mb-4 flex gap-2 text-sm">
         {[["", "All"], ["whatsapp", "WhatsApp"], ["email", "Email"]].map(([v, l]) => (
           <Link key={v} href={v ? `/templates?channel=${v}` : "/templates"} className={`rounded-full border px-3 py-1 ${(channel ?? "") === v ? "border-primary bg-primary/10 text-primary" : "hover:bg-accent"}`}>{l}</Link>
@@ -46,7 +46,7 @@ export default async function TemplatesPage({ searchParams }: { searchParams: Pr
       </div>
       <Card>
         {templates.length === 0 ? (
-          <div className="p-6"><EmptyState icon={FileText} title="No templates yet" description="Create an email template, or add the WhatsApp templates you have submitted to Meta." /></div>
+          <div className="p-6"><EmptyState icon={FileText} title="No templates yet" description="Create an email template, or a WhatsApp template — start from one of the ready-made examples and submit it to Meta from here." /></div>
         ) : (
           <Table>
             <THead><TR><TH>Name</TH><TH>Channel</TH><TH>Status</TH><TH>Meta approval</TH><TH>Variables</TH><TH>Updated</TH></TR></THead>

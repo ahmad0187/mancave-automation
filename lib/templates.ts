@@ -1,9 +1,10 @@
 import "server-only";
 import { z } from "zod";
 import { execute, query, queryOne, parseJson } from "./db";
-import { detectVariables, unknownVariables, VARIABLES, render, escapeHtml, textToHtml, htmlToText, type PersonalizationData } from "./personalize";
+import { detectVariables, unknownVariables, VARIABLES, SAMPLE_DATA, render, escapeHtml, textToHtml, htmlToText, type PersonalizationData } from "./personalize";
 import { ApiError } from "./api";
-import { fetchTemplates } from "./providers/whatsapp";
+import { fetchTemplates, submitTemplate, editTemplate, getTemplateStatus, whatsappSimulated } from "./providers/whatsapp";
+import { integrationStatus } from "./env";
 
 export const META_STATUSES = ["NOT_SUBMITTED", "PENDING", "APPROVED", "REJECTED", "PAUSED", "DISABLED", "IN_APPEAL", "PENDING_DELETION", "DELETED", "LIMIT_EXCEEDED"] as const;
 
@@ -30,9 +31,22 @@ export const templateInputSchema = z
       const unknown = unknownVariables(t.subject, t.body, t.html_body);
       if (unknown.length) ctx.addIssue({ code: "custom", path: ["body"], message: `Unknown variables: ${unknown.map((u) => `{{${u}}}`).join(", ")}` });
     } else {
-      if (!t.body.trim()) ctx.addIssue({ code: "custom", path: ["body"], message: "Paste the template body exactly as approved in Meta." });
+      if (!t.body.trim()) ctx.addIssue({ code: "custom", path: ["body"], message: "Write the message text." });
+      else {
+        // Meta review rules — checked here so templates aren't rejected for formatting.
+        if (t.body.length > 1024) ctx.addIssue({ code: "custom", path: ["body"], message: "WhatsApp template text can be at most 1024 characters." });
+        if (/^\s*\{\{\s*\d+\s*\}\}/.test(t.body) || /\{\{\s*\d+\s*\}\}[\s.!?]*$/.test(t.body)) {
+          ctx.addIssue({ code: "custom", path: ["body"], message: "Meta doesn't allow the text to start or end with a placeholder like {{1}}. Add words before/after it." });
+        }
+        const used = new Set([...t.body.matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((m) => Number(m[1])));
+        const n = used.size ? Math.max(...used) : 0;
+        for (let i = 1; i <= n; i++) {
+          if (!used.has(i)) { ctx.addIssue({ code: "custom", path: ["body"], message: `Placeholders must be numbered in order: {{${i}}} is missing.` }); break; }
+        }
+        if (/\{\{[^}]*[^\d\s}][^}]*\}\}/.test(t.body)) ctx.addIssue({ code: "custom", path: ["body"], message: "WhatsApp templates use numbered placeholders only: {{1}}, {{2}}…" });
+      }
       if (!/^[a-z0-9_]+$/.test(t.meta_template_name)) {
-        ctx.addIssue({ code: "custom", path: ["meta_template_name"], message: "Use the exact Meta template name (lowercase letters, numbers, underscores)." });
+        ctx.addIssue({ code: "custom", path: ["meta_template_name"], message: "Use lowercase letters, numbers and underscores only, e.g. weekend_offer." });
       }
       if (!/^[a-z]{2,3}(_[A-Z]{2})?$/.test(t.meta_language)) ctx.addIssue({ code: "custom", path: ["meta_language"], message: "Use a Meta language code such as en_US, en, or ur." });
       const n = positionalCount(t.body);
@@ -129,13 +143,19 @@ export async function updateTemplate(id: number, t: TemplateInput): Promise<void
   const existing = await getTemplate(id);
   if (!existing) throw new ApiError(404, "Template not found.");
   if (existing.channel !== t.channel) throw new ApiError(400, "A template's channel cannot be changed.");
-  const metaChanged =
-    t.channel === "whatsapp" &&
-    (existing.meta_template_name !== t.meta_template_name || existing.meta_language !== t.meta_language || existing.body !== t.body);
+  const wa = t.channel === "whatsapp";
+  const identityChanged = wa && (existing.meta_template_name !== t.meta_template_name || existing.meta_language !== t.meta_language);
+  const textChanged = wa && !identityChanged && (existing.body !== t.body || existing.meta_category !== t.meta_category);
+  // A new name/language is a different Meta template; edited text keeps the Meta id so it can be re-submitted as an edit.
+  const reset = identityChanged
+    ? ", meta_status = 'NOT_SUBMITTED', meta_template_id = NULL, meta_last_synced_at = NULL"
+    : textChanged
+      ? ", meta_status = 'NOT_SUBMITTED', meta_last_synced_at = NULL"
+      : "";
   await execute(
     `UPDATE message_templates SET name = ?, description = ?, channel = ?, status = ?, subject = ?, body = ?, html_body = ?, variables = ?,
             meta_template_name = ?, meta_language = ?, meta_category = ?, meta_param_mapping = ?
-            ${metaChanged ? ", meta_status = 'NOT_SUBMITTED', meta_template_id = NULL, meta_last_synced_at = NULL" : ""}
+            ${reset}
       WHERE id = ?`,
     [...columns(t), id],
   );
@@ -191,6 +211,113 @@ export async function syncWhatsAppTemplates(userId: number): Promise<{ updated: 
     }
   }
   return { updated, created, total: remote.length };
+}
+
+function assertWhatsAppLive() {
+  const s = integrationStatus().whatsapp;
+  if (!s.configured) throw new ApiError(503, `Connect WhatsApp first: set ${s.missing.join(", ")}.`);
+  if (whatsappSimulated()) throw new ApiError(503, "Simulation mode is on (PROVIDER_MOCK_MODE=true). Set it to false and restart the app to submit templates to Meta.");
+}
+
+/**
+ * Sends a WhatsApp template to Meta for review straight from the app. The
+ * approval status is then taken only from Meta (cron, webhook or "Check status").
+ */
+export async function submitTemplateToMeta(id: number): Promise<{ status: string; message: string }> {
+  assertWhatsAppLive();
+  const t = await getTemplate(id);
+  if (!t || t.channel !== "whatsapp") throw new ApiError(404, "WhatsApp template not found.");
+  if (!t.meta_template_name || !t.meta_language || !t.meta_category) throw new ApiError(400, "Save the template with a Meta name, language and category first.");
+  if (t.meta_status === "APPROVED" || t.meta_status === "PENDING" || t.meta_status === "IN_APPEAL") {
+    throw new ApiError(409, `This template is already ${t.meta_status.replace(/_/g, " ").toLowerCase()} at Meta.`);
+  }
+  if (t.meta_param_mapping.length !== positionalCount(t.body)) throw new ApiError(400, "Choose a customer field for every {{n}} placeholder first.");
+  const submission = {
+    name: t.meta_template_name,
+    language: t.meta_language,
+    category: t.meta_category as "MARKETING" | "UTILITY" | "AUTHENTICATION",
+    body: t.body,
+    examples: t.meta_param_mapping.map((v) => String(SAMPLE_DATA[v as keyof PersonalizationData] ?? "Ahmed")),
+  };
+  try {
+    if (t.meta_template_id) {
+      await editTemplate(t.meta_template_id, submission);
+      await execute("UPDATE message_templates SET meta_status = 'PENDING', meta_last_synced_at = UTC_TIMESTAMP() WHERE id = ?", [id]);
+      return { status: "PENDING", message: "Edited template re-submitted to Meta for review." };
+    }
+    const r = await submitTemplate(submission);
+    const status = (r.status || "PENDING").toUpperCase();
+    const category = ["MARKETING", "UTILITY", "AUTHENTICATION"].includes(r.category ?? "") ? r.category : t.meta_category;
+    await execute(
+      "UPDATE message_templates SET meta_template_id = ?, meta_status = ?, meta_category = ?, meta_last_synced_at = UTC_TIMESTAMP() WHERE id = ?",
+      [r.id, status, category ?? t.meta_category, id],
+    );
+    const recat = category !== t.meta_category ? ` Meta moved it to the ${String(category).toLowerCase()} category.` : "";
+    return {
+      status,
+      message: status === "APPROVED" ? `Approved by Meta — ready to use.${recat}` : `Submitted to Meta (status: ${status}). Approval usually takes minutes; the status updates automatically.${recat}`,
+    };
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(502, (err as Error).message);
+  }
+}
+
+/** Fetches the latest review status of one submitted template from Meta. */
+export async function refreshTemplateStatus(id: number): Promise<{ status: string; reason?: string }> {
+  assertWhatsAppLive();
+  const t = await getTemplate(id);
+  if (!t?.meta_template_id) throw new ApiError(400, "This template hasn't been submitted to Meta yet.");
+  try {
+    const r = await getTemplateStatus(t.meta_template_id);
+    await execute("UPDATE message_templates SET meta_status = ?, meta_last_synced_at = UTC_TIMESTAMP() WHERE id = ?", [r.status, id]);
+    const reason = r.rejected_reason && r.rejected_reason !== "NONE" ? r.rejected_reason : undefined;
+    return { status: r.status, reason };
+  } catch (err) {
+    throw new ApiError(502, (err as Error).message);
+  }
+}
+
+/** Called from the cron run: refreshes a few templates still waiting for Meta's review. Never throws. */
+export async function refreshPendingTemplates(limit = 5): Promise<number> {
+  const s = integrationStatus().whatsapp;
+  if (!s.configured || whatsappSimulated()) return 0;
+  const rows = await query<{ id: number; meta_template_id: string }>(
+    `SELECT id, meta_template_id FROM message_templates
+      WHERE channel = 'whatsapp' AND meta_template_id IS NOT NULL AND meta_status IN ('PENDING', 'IN_APPEAL')
+        AND (meta_last_synced_at IS NULL OR meta_last_synced_at < UTC_TIMESTAMP() - INTERVAL 2 MINUTE)
+      ORDER BY meta_last_synced_at LIMIT ?`,
+    [limit],
+  );
+  let n = 0;
+  for (const r of rows) {
+    try {
+      const st = await getTemplateStatus(r.meta_template_id);
+      await execute("UPDATE message_templates SET meta_status = ?, meta_last_synced_at = UTC_TIMESTAMP() WHERE id = ?", [st.status, r.id]);
+      n++;
+    } catch {
+      await execute("UPDATE message_templates SET meta_last_synced_at = UTC_TIMESTAMP() WHERE id = ?", [r.id]);
+    }
+  }
+  return n;
+}
+
+/** Applies a "message_template_status_update" webhook from Meta. */
+export async function applyTemplateStatusWebhook(v: { event?: string; message_template_id?: string | number; message_template_name?: string; message_template_language?: string }): Promise<boolean> {
+  if (!v.event) return false;
+  const status = v.event.toUpperCase();
+  const r = v.message_template_id
+    ? await execute("UPDATE message_templates SET meta_status = ?, meta_last_synced_at = UTC_TIMESTAMP() WHERE channel = 'whatsapp' AND meta_template_id = ?", [status, String(v.message_template_id)])
+    : null;
+  if (r && r.affectedRows > 0) return true;
+  if (v.message_template_name && v.message_template_language) {
+    const r2 = await execute(
+      "UPDATE message_templates SET meta_status = ?, meta_template_id = COALESCE(meta_template_id, ?), meta_last_synced_at = UTC_TIMESTAMP() WHERE channel = 'whatsapp' AND meta_template_name = ? AND meta_language = ?",
+      [status, v.message_template_id ? String(v.message_template_id) : null, v.message_template_name, v.message_template_language],
+    );
+    return r2.affectedRows > 0;
+  }
+  return false;
 }
 
 export function whatsappParams(mapping: string[], data: PersonalizationData): string[] {

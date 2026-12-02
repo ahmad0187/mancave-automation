@@ -143,6 +143,64 @@ export async function fetchTemplates(): Promise<MetaTemplate[]> {
   return out;
 }
 
+export type TemplateSubmission = {
+  name: string;
+  language: string;
+  category: "MARKETING" | "UTILITY" | "AUTHENTICATION";
+  body: string;
+  /** One sample value per {{n}} placeholder — Meta requires these for review. */
+  examples: string[];
+};
+
+function bodyComponent(t: Pick<TemplateSubmission, "body" | "examples">) {
+  return { type: "BODY", text: t.body, ...(t.examples.length ? { example: { body_text: [t.examples] } } : {}) };
+}
+
+async function graphPost<T>(url: string, token: string, payload: unknown, what: string): Promise<T> {
+  const res = await fetchWithTimeout(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = (await res.json().catch(() => ({}))) as GraphError & T;
+  if (!res.ok) {
+    const sub = body.error?.error_subcode;
+    const hint = sub === 2388023 || sub === 2388024
+      ? " A template with this name already exists at Meta (or was deleted recently). Use a different Meta template name."
+      : "";
+    throw new Error(`Meta rejected the ${what}: ${classify(res.status, body).message}.${hint}`);
+  }
+  return body;
+}
+
+/** Submits a new template to Meta for review. */
+export async function submitTemplate(t: TemplateSubmission): Promise<{ id: string; status: string; category?: string }> {
+  const c = creds();
+  return graphPost(`${c.base}/${c.wabaId}/message_templates`, c.token, {
+    name: t.name,
+    language: t.language,
+    category: t.category,
+    components: [bodyComponent(t)],
+  }, "template submission");
+}
+
+/** Re-submits an existing Meta template with edited text (Meta limits how often this is allowed). */
+export async function editTemplate(templateId: string, t: TemplateSubmission): Promise<{ success?: boolean }> {
+  const c = creds();
+  return graphPost(`${c.base}/${encodeURIComponent(templateId)}`, c.token, { category: t.category, components: [bodyComponent(t)] }, "template edit");
+}
+
+/** Current review status of one template at Meta. */
+export async function getTemplateStatus(templateId: string): Promise<{ status: string; category?: string; rejected_reason?: string }> {
+  const c = creds();
+  const res = await fetchWithTimeout(`${c.base}/${encodeURIComponent(templateId)}?fields=status,category,rejected_reason`, {
+    headers: { Authorization: `Bearer ${c.token}` },
+  });
+  const body = (await res.json().catch(() => ({}))) as GraphError & { status?: string; category?: string; rejected_reason?: string };
+  if (!res.ok || !body.status) throw new Error(`Meta rejected the status request: ${classify(res.status, body).message}`);
+  return { status: body.status, category: body.category, rejected_reason: body.rejected_reason };
+}
+
 /** Verifies X-Hub-Signature-256 against the raw request body. */
 export function verifyMetaSignature(rawBody: string, header: string | null): boolean {
   const secret = env().META_APP_SECRET;

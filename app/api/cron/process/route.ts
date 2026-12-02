@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { env } from "@/lib/env";
 import { processQueue } from "@/lib/queue";
+import { refreshPendingTemplates } from "@/lib/templates";
 import { errorResponse } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
@@ -25,7 +26,8 @@ async function handle(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   try {
     const stats = await processQueue();
-    return NextResponse.json({ ok: true, ...stats });
+    const templatesChecked = await refreshPendingTemplates().catch(() => 0);
+    return NextResponse.json({ ok: true, ...stats, templatesChecked });
   } catch (err) {
     return errorResponse(err);
   }

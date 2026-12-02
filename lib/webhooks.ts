@@ -1,4 +1,5 @@
 import "server-only";
+import { applyTemplateStatusWebhook } from "./templates";
 import { execute, queryOne } from "./db";
 import { isStopMessage, optOut } from "./consent";
 import { customerActivity } from "./audit";
@@ -62,12 +63,25 @@ async function applyStatus(provider: "whatsapp" | "resend", providerMessageId: s
 
 type WaStatus = { id: string; status: string; timestamp?: string; recipient_id?: string; errors?: { code?: number; title?: string; message?: string; error_data?: { details?: string } }[] };
 type WaMessage = { id: string; from: string; timestamp?: string; type: string; text?: { body?: string }; button?: { text?: string; payload?: string }; interactive?: { button_reply?: { title?: string } } };
-type WaPayload = { object?: string; entry?: { id?: string; changes?: { field?: string; value?: { statuses?: WaStatus[]; messages?: WaMessage[] } }[] }[] };
+type WaTemplateStatus = { event?: string; message_template_id?: string | number; message_template_name?: string; message_template_language?: string; reason?: string };
+type WaPayload = { object?: string; entry?: { id?: string; changes?: { field?: string; value?: { statuses?: WaStatus[]; messages?: WaMessage[] } & WaTemplateStatus }[] }[] };
 
 export async function handleWhatsAppWebhook(payload: WaPayload) {
   const out = { statuses: 0, messages: 0, duplicates: 0, optOuts: 0 };
   for (const entry of payload.entry ?? []) {
     for (const change of entry.changes ?? []) {
+      if (change.field === "message_template_status_update" && change.value) {
+        const v = change.value;
+        const eventId = await recordEvent("whatsapp", `template:${v.message_template_id}:${v.event}:${entry.id ?? ""}`, `template.${String(v.event ?? "").toLowerCase()}`, v);
+        if (!eventId) { out.duplicates++; continue; }
+        try {
+          const matched = await applyTemplateStatusWebhook(v);
+          await markProcessed(eventId, matched ? undefined : "No matching local template");
+        } catch (err) {
+          await markProcessed(eventId, (err as Error).message);
+        }
+        continue;
+      }
       if (change.field !== "messages" || !change.value) continue;
       for (const s of change.value.statuses ?? []) {
         const eventId = await recordEvent("whatsapp", `status:${s.id}:${s.status}`, `status.${s.status}`, s);
