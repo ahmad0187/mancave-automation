@@ -2,13 +2,13 @@
   "name": "acceltor-outreach",
   "version": "1.0.0",
   "private": true,
-  "description": "Acceltor Outreach \u2014 customer communication and marketing automation for Man Cave",
+  "description": "Acceltor Outreach — customer communication and marketing automation for Man Cave",
   "engines": {
     "node": ">=20.9.0"
   },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "start": "node scripts/migrate.mjs --on-start && next start -p ${PORT:-3000}",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
@@ -20,6 +20,11 @@
     "check": "npm run typecheck && npm run lint"
   },
   "dependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22.20.7",
+    "@types/papaparse": "^5.5.2",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "bcryptjs": "^3.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -34,19 +39,14 @@
     "server-only": "^0.0.1",
     "sonner": "^2.0.8",
     "tailwind-merge": "^3.7.2",
+    "tailwindcss": "^4.3.5",
+    "tw-animate-css": "^1.4.0",
+    "typescript": "5.9",
     "xlsx": "npm:@e965/xlsx@^0.20.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.3.5",
-    "@types/node": "^22.20.7",
-    "@types/papaparse": "^5.5.2",
-    "@types/react": "^19.3.3",
-    "@types/react-dom": "^19.3.0",
     "eslint": "^9.39.5",
-    "eslint-config-next": "^16.4.6",
-    "tailwindcss": "^4.3.5",
-    "tw-animate-css": "^1.4.0",
-    "typescript": "5.9"
+    "eslint-config-next": "^16.4.6"
   }
 }
