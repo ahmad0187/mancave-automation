@@ -6,6 +6,7 @@ import { normalizeEmail } from "@/lib/phone";
 import { getSettings } from "@/lib/settings";
 import { execute } from "@/lib/db";
 import { audit } from "@/lib/audit";
+import { config } from "@/lib/env";
 
 const schema = z.object({ integration: z.enum(["whatsapp", "email", "email_send"]), to: z.string().trim().max(254).optional() });
 
@@ -31,5 +32,5 @@ export const POST = route("settings:edit", async ({ req, user, meta }) => {
   );
   await audit({ userId: user.id, action: "settings.test_email", details: { to: e.email, ok: result.ok }, meta });
   if (!result.ok) return { ok: false, simulated: false, message: `Resend rejected the email: ${result.message}` };
-  return { ok: true, simulated: result.simulated, message: result.simulated ? "Simulated only — RESEND_API_KEY/EMAIL_FROM are not set, so nothing was sent." : `Accepted by Resend (id ${result.providerMessageId}). Check the inbox.` };
+  return { ok: true, simulated: result.simulated, message: result.simulated ? (config.forceMock() ? "Simulated only — PROVIDER_MOCK_MODE=true, so nothing was sent." : "Simulated only — RESEND_API_KEY/EMAIL_FROM are not set, so nothing was sent.") : `Accepted by Resend (id ${result.providerMessageId}). Check the inbox.` };
 });
