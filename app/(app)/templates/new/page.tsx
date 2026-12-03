@@ -15,7 +15,7 @@ export default async function NewTemplatePage({ searchParams }: { searchParams: 
       <PageHeader title="New template" />
       <TemplateEditor
         ai={{ enabled: s.ai_enabled, configured: integrationStatus().ai.configured }}
-        initial={{ name: "", description: "", channel: sp.channel === "email" ? "email" : "whatsapp", status: "active", subject: "", body: "", html_body: "", meta_template_name: "", meta_language: "en_US", meta_category: "MARKETING", meta_param_mapping: [] }}
+        initial={{ name: "", description: "", channel: sp.channel === "email" ? "email" : "whatsapp", status: "active", subject: "", body: "", html_body: "", meta_template_name: "", meta_language: "en_US", meta_category: "MARKETING", meta_param_mapping: [], header_type: "NONE", header_media_id: null }}
       />
     </>
   );

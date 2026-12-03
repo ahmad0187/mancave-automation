@@ -2,7 +2,7 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { RefreshCw, Send, Trash2 } from "lucide-react";
+import { ImagePlus, RefreshCw, Send, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, Input, NativeSelect, Textarea } from "@/components/ui/input";
@@ -28,17 +28,21 @@ export type TemplateValues = {
   meta_language: string;
   meta_category: string;
   meta_param_mapping: string[];
+  header_type: "NONE" | "IMAGE";
+  header_media_id: number | null;
 };
 
 const VAR_LABELS: Record<string, string> = { first_name: "First name", last_name: "Last name", full_name: "Full name", email: "Email", phone: "Phone", city: "City" };
 
-export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; initial: TemplateValues; metaStatus?: string; ai: { enabled: boolean; configured: boolean } }) {
+export function TemplateEditor({ id, initial, metaStatus, initialImageUrl, ai }: { id?: number; initial: TemplateValues; metaStatus?: string; initialImageUrl?: string; ai: { enabled: boolean; configured: boolean } }) {
   const router = useRouter();
   const [v, setV] = useState(initial);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<false | "save" | "submit" | "refresh">(false);
   const [metaNameTouched, setMetaNameTouched] = useState(!!initial.meta_template_name);
+  const [imageUrl, setImageUrl] = useState<string | undefined>(initialImageUrl);
+  const [uploading, setUploading] = useState(false);
   const live = ["APPROVED", "PENDING", "IN_APPEAL"].includes(metaStatus ?? "");
   const set = <K extends keyof TemplateValues>(k: K, val: TemplateValues[K]) => setV((s) => ({ ...s, [k]: val }));
   const placeholders = useMemo(() => {
@@ -94,6 +98,21 @@ export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; i
       toast.error((e as Error).message);
     } finally {
       setBusy(false);
+    }
+  }
+  async function uploadImage(file: File) {
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const r = await api<{ id: number; url: string }>("/api/media", { method: "POST", form });
+      setV((s) => ({ ...s, header_type: "IMAGE", header_media_id: r.id }));
+      setImageUrl(r.url);
+      toast.success(live ? "Image uploaded. Save the template — approved templates can change their image without re-approval." : "Image uploaded");
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setUploading(false);
     }
   }
   function applyExample(key: string) {
@@ -200,6 +219,39 @@ export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; i
                   <option value="AUTHENTICATION">Authentication</option>
                 </NativeSelect>
               </Field>
+              <Field
+                label="Image (optional)"
+                error={fields.header_media_id}
+                className="sm:col-span-3"
+                hint="Shown above the message. JPG or PNG, max 5 MB. Adding or removing the image needs Meta approval again; swapping it for another image later does not."
+              >
+                <div className="flex flex-wrap items-center gap-3">
+                  {imageUrl && v.header_type === "IMAGE" && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={imageUrl} alt="Header" className="h-20 w-32 rounded-md border object-cover" />
+                  )}
+                  <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border bg-card px-3 text-sm shadow-xs hover:bg-accent">
+                    <ImagePlus className="size-4" />
+                    {uploading ? "Uploading…" : v.header_type === "IMAGE" && imageUrl ? "Change image" : "Add image"}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png"
+                      className="hidden"
+                      disabled={uploading}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = "";
+                        if (f) void uploadImage(f);
+                      }}
+                    />
+                  </label>
+                  {v.header_type === "IMAGE" && (
+                    <Button type="button" variant="ghost" size="sm" onClick={() => { setV((s) => ({ ...s, header_type: "NONE", header_media_id: null })); setImageUrl(undefined); }}>
+                      <X /> Remove image
+                    </Button>
+                  )}
+                </div>
+              </Field>
               <Field label="Message text" error={fields.body} className="sm:col-span-3" hint="Use {{1}}, {{2}}… for personal details (choose the field below). Don't start or end the text with a placeholder. Max 1024 characters.">
                 <Textarea rows={7} value={v.body} onChange={(e) => set("body", e.target.value)} />
               </Field>
@@ -255,7 +307,7 @@ export function TemplateEditor({ id, initial, metaStatus, ai }: { id?: number; i
         <Card>
           <CardHeader><CardTitle>Preview</CardTitle><CardDescription>With sample customer “Ahmed Khan, Lahore”.</CardDescription></CardHeader>
           <CardContent>
-            {v.channel === "email" ? <EmailPreview subject={v.subject} body={v.body} html={v.html_body} /> : <WhatsAppBubble text={renderPositional(v.body, mapping)} />}
+            {v.channel === "email" ? <EmailPreview subject={v.subject} body={v.body} html={v.html_body} /> : <WhatsAppBubble text={renderPositional(v.body, mapping)} imageUrl={v.header_type === "IMAGE" ? imageUrl : undefined} hasImage={v.header_type === "IMAGE"} />}
           </CardContent>
         </Card>
         <AiAssistant

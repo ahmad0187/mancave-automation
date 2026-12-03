@@ -13,7 +13,7 @@ import { WhatsAppBubble } from "@/components/templates/previews";
 import { api } from "@/lib/client/api";
 
 type Audience = { selected: number; eligible: number; excluded: number; reasons: { reason: string; count: number }[]; check: { ok: boolean; problems: string[]; warnings: string[]; simulated: boolean } };
-type Preview = { channel: "email"; subject: string; html: string; text: string } | { channel: "whatsapp"; text: string; templateName: string | null };
+type Preview = { channel: "email"; subject: string; html: string; text: string } | { channel: "whatsapp"; text: string; templateName: string | null; headerImageUrl?: string };
 
 export function LaunchPanel({ id, name, channel, canLaunch, testTo, timezone, version }: { id: number; name: string; channel: "whatsapp" | "email"; canLaunch: boolean; testTo: string; timezone: string; version: string }) {
   const router = useRouter();
@@ -137,7 +137,7 @@ export function LaunchPanel({ id, name, channel, canLaunch, testTo, timezone, ve
               </div>
               <div className="grid gap-2">
                 <p className="text-sm font-medium">Message preview</p>
-                {preview?.channel === "whatsapp" && <WhatsAppBubble text={preview.text} header={preview.templateName ?? undefined} />}
+                {preview?.channel === "whatsapp" && <WhatsAppBubble text={preview.text} header={preview.templateName ?? undefined} imageUrl={preview.headerImageUrl} />}
                 {preview?.channel === "email" && (
                   <div className="overflow-hidden rounded-lg border">
                     <div className="border-b bg-muted/50 px-3 py-2 text-sm font-medium">{preview.subject}</div>

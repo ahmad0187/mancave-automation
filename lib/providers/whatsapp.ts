@@ -48,6 +48,8 @@ export type TemplateSend = {
   templateName: string;
   language: string;
   bodyParams: string[];
+  /** Public https URL of the header image, for templates with an IMAGE header. */
+  headerImageUrl?: string;
 };
 
 export async function sendTemplate(msg: TemplateSend): Promise<SendResult> {
@@ -63,9 +65,12 @@ export async function sendTemplate(msg: TemplateSend): Promise<SendResult> {
     template: {
       name: msg.templateName,
       language: { code: msg.language },
-      ...(msg.bodyParams.length
-        ? { components: [{ type: "body", parameters: msg.bodyParams.map((text) => ({ type: "text", text: text || "-" })) }] }
-        : {}),
+      ...(() => {
+        const components: unknown[] = [];
+        if (msg.headerImageUrl) components.push({ type: "header", parameters: [{ type: "image", image: { link: msg.headerImageUrl } }] });
+        if (msg.bodyParams.length) components.push({ type: "body", parameters: msg.bodyParams.map((text) => ({ type: "text", text: text || "-" })) });
+        return components.length ? { components } : {};
+      })(),
     },
   };
   try {
@@ -150,10 +155,40 @@ export type TemplateSubmission = {
   body: string;
   /** One sample value per {{n}} placeholder — Meta requires these for review. */
   examples: string[];
+  /** Upload handle of a sample image, for templates with an IMAGE header. */
+  headerHandle?: string;
 };
 
-function bodyComponent(t: Pick<TemplateSubmission, "body" | "examples">) {
-  return { type: "BODY", text: t.body, ...(t.examples.length ? { example: { body_text: [t.examples] } } : {}) };
+function components(t: Pick<TemplateSubmission, "body" | "examples" | "headerHandle">) {
+  const body = { type: "BODY", text: t.body, ...(t.examples.length ? { example: { body_text: [t.examples] } } : {}) };
+  return t.headerHandle ? [{ type: "HEADER", format: "IMAGE", example: { header_handle: [t.headerHandle] } }, body] : [body];
+}
+
+/**
+ * Uploads a sample image with Meta's Resumable Upload API and returns the handle
+ * Meta needs to review an IMAGE-header template.
+ */
+export async function uploadSampleImage(data: Buffer, mimeType: string, fileName: string): Promise<string> {
+  const c = creds();
+  let appId = (env().META_APP_ID ?? "").trim();
+  if (!appId) {
+    const r = await fetchWithTimeout(`${c.base}/app?fields=id`, { headers: { Authorization: `Bearer ${c.token}` } });
+    const b = (await r.json().catch(() => ({}))) as GraphError & { id?: string };
+    if (!r.ok || !b.id) throw new Error(`Couldn't find the Meta app for this access token (${classify(r.status, b).message}). Set META_APP_ID in the environment variables.`);
+    appId = b.id;
+  }
+  const qs = new URLSearchParams({ file_name: fileName, file_length: String(data.length), file_type: mimeType });
+  const s1 = await fetchWithTimeout(`${c.base}/${appId}/uploads?${qs}`, { method: "POST", headers: { Authorization: `Bearer ${c.token}` } });
+  const b1 = (await s1.json().catch(() => ({}))) as GraphError & { id?: string };
+  if (!s1.ok || !b1.id) throw new Error(`Meta rejected the image upload: ${classify(s1.status, b1).message}`);
+  const s2 = await fetchWithTimeout(`${c.base}/${b1.id}`, {
+    method: "POST",
+    headers: { Authorization: `OAuth ${c.token}`, file_offset: "0", "Content-Type": mimeType },
+    body: new Uint8Array(data),
+  });
+  const b2 = (await s2.json().catch(() => ({}))) as GraphError & { h?: string };
+  if (!s2.ok || !b2.h) throw new Error(`Meta rejected the image upload: ${classify(s2.status, b2).message}`);
+  return b2.h;
 }
 
 async function graphPost<T>(url: string, token: string, payload: unknown, what: string): Promise<T> {
@@ -182,14 +217,14 @@ export async function submitTemplate(t: TemplateSubmission): Promise<{ id: strin
     name: t.name,
     language: t.language,
     category: t.category,
-    components: [bodyComponent(t)],
+    components: components(t),
   }, "template submission");
 }
 
 /** Re-submits an existing Meta template with edited text (Meta limits how often this is allowed). */
 export async function editTemplate(templateId: string, t: TemplateSubmission): Promise<{ success?: boolean }> {
   const c = creds();
-  return graphPost(`${c.base}/${encodeURIComponent(templateId)}`, c.token, { category: t.category, components: [bodyComponent(t)] }, "template edit");
+  return graphPost(`${c.base}/${encodeURIComponent(templateId)}`, c.token, { category: t.category, components: components(t) }, "template edit");
 }
 
 /** Current review status of one template at Meta. */

@@ -1,11 +1,17 @@
 "use client";
 import { render, textToHtml, SAMPLE_DATA, type PersonalizationData } from "@/lib/personalize";
 
-export function WhatsAppBubble({ text, header }: { text: string; header?: string }) {
+export function WhatsAppBubble({ text, header, imageUrl, hasImage }: { text: string; header?: string; imageUrl?: string; hasImage?: boolean }) {
   return (
     <div className="rounded-xl bg-[#e5ddd5] p-4 dark:bg-[#0b141a]">
       <div className="max-w-[85%] rounded-lg rounded-tl-none bg-white p-3 text-sm shadow-sm dark:bg-[#202c33] dark:text-[#e9edef]">
         {header && <p className="mb-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">{header}</p>}
+        {imageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={imageUrl} alt="Header image" className="mb-2 max-h-64 w-full rounded-md object-cover" />
+        ) : hasImage ? (
+          <div className="mb-2 flex h-32 items-center justify-center rounded-md bg-black/10 text-xs opacity-70">Image</div>
+        ) : null}
         <p className="whitespace-pre-wrap break-words">{text || <span className="opacity-50">Message preview</span>}</p>
         <p className="mt-1 text-right text-[10px] opacity-50">12:00</p>
       </div>

@@ -199,7 +199,7 @@ async function processOne(row: ClaimedRow, runId: string, maxAttempts: number, s
     to = row.whatsapp_number!;
     const mapping = (snap.mapping as string[]) ?? [];
     bodyText = renderWhatsApp(String(snap.body ?? ""), mapping, data);
-    result = await sendTemplate({ to, templateName: String(snap.templateName), language: String(snap.language), bodyParams: whatsappParams(mapping, data) });
+    result = await sendTemplate({ to, templateName: String(snap.templateName), language: String(snap.language), bodyParams: whatsappParams(mapping, data), headerImageUrl: snap.headerImageUrl ? String(snap.headerImageUrl) : undefined });
   }
 
   if (result.ok) {

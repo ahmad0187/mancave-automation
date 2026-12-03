@@ -3,7 +3,7 @@ import { z } from "zod";
 import { execute, query, queryOne, transaction, parseJson, placeholders, type Param, type DbConn, pool } from "./db";
 import { buildCustomerWhere, getSegment, segmentFiltersSchema } from "./segments";
 import { exclusionReasonSql, type Channel } from "./consent";
-import { getTemplate, positionalCount, renderEmail, renderWhatsApp, whatsappParams } from "./templates";
+import { getTemplate, positionalCount, renderEmail, renderWhatsApp, whatsappParams, headerImageUrl } from "./templates";
 import { unknownVariables, SAMPLE_DATA, customerToData, type PersonalizationData } from "./personalize";
 import { ApiError } from "./api";
 import { integrationStatus, env } from "./env";
@@ -180,6 +180,7 @@ export async function launchCheck(c: CampaignRow): Promise<LaunchCheck> {
     const t = c.template_id ? await getTemplate(c.template_id) : null;
     if (!t || t.channel !== "whatsapp") problems.push("Choose a WhatsApp template. Marketing messages outside the 24-hour service window must use a Meta-approved template.");
     else {
+      if (t.header_type === "IMAGE" && !t.header_media_id) problems.push(`Template “${t.name}” has an image header. Open the template and upload the image to send.`);
       if (t.meta_status !== "APPROVED") {
         if (simulated) warnings.push(`Template “${t.name}” is ${t.meta_status} at Meta. Allowed only because this is a simulation.`);
         else problems.push(`Template “${t.name}” is ${t.meta_status} at Meta. Only APPROVED templates can be sent. Open the template and use “Check approval status”, or wait for the automatic update.`);
@@ -202,7 +203,7 @@ export async function launchCampaign(id: number, when: { mode: "now" } | { mode:
   let snapshot: Record<string, unknown>;
   if (c.channel === "whatsapp") {
     const t = (await getTemplate(c.template_id!))!;
-    snapshot = { templateId: t.id, templateName: t.meta_template_name, language: t.meta_language, body: t.body, mapping: t.meta_param_mapping, metaStatus: t.meta_status };
+    snapshot = { templateId: t.id, templateName: t.meta_template_name, language: t.meta_language, body: t.body, mapping: t.meta_param_mapping, metaStatus: t.meta_status, headerImageUrl: await headerImageUrl(t) };
   } else {
     const s = await getSettings();
     snapshot = { subject: c.subject, body: c.body ?? "", html_body: c.html_body ?? "", fromName: s.default_sender_name, replyTo: s.default_reply_to };
@@ -295,6 +296,7 @@ export async function previewCampaign(c: CampaignRow, data: PersonalizationData 
     language: t.meta_language,
     metaStatus: t.meta_status,
     params: whatsappParams(t.meta_param_mapping, data),
+    headerImageUrl: await headerImageUrl(t),
   };
 }
 
@@ -311,7 +313,7 @@ export async function sendTest(c: CampaignRow, to: string, userId: number) {
   }
   const t = c.template_id ? await getTemplate(c.template_id) : null;
   if (!t || !t.meta_template_name || !t.meta_language) throw new ApiError(422, "Choose a WhatsApp template first.");
-  const result = await sendTemplate({ to, templateName: t.meta_template_name, language: t.meta_language, bodyParams: whatsappParams(t.meta_param_mapping, data) });
+  const result = await sendTemplate({ to, templateName: t.meta_template_name, language: t.meta_language, bodyParams: whatsappParams(t.meta_param_mapping, data), headerImageUrl: await headerImageUrl(t) });
   await recordTest("whatsapp", to, null, renderWhatsApp(t.body, t.meta_param_mapping, data), result, c.id);
   return result;
 }

@@ -28,7 +28,7 @@ export type CampaignValues = {
   html_body: string;
 };
 
-type Template = { id: number; name: string; channel: string; status: string; subject: string | null; body: string; html_body: string | null; meta_status: string; meta_template_name: string | null; meta_param_mapping: string[] };
+type Template = { id: number; name: string; channel: string; status: string; subject: string | null; body: string; html_body: string | null; meta_status: string; meta_template_name: string | null; meta_param_mapping: string[]; header_type?: string };
 type CustomerLite = { id: number; full_name: string | null; email: string | null; whatsapp_number: string | null };
 
 export function CampaignEditor({ id, initial, segments, templates, ai, initialCustomers = [] }: { id?: number; initial: CampaignValues; segments: { id: number; name: string }[]; templates: Template[]; ai: { enabled: boolean; configured: boolean }; initialCustomers?: CustomerLite[] }) {
@@ -181,7 +181,7 @@ export function CampaignEditor({ id, initial, segments, templates, ai, initialCu
           <Card>
             <CardHeader><CardTitle>Preview</CardTitle><CardDescription>Sample customer data.</CardDescription></CardHeader>
             <CardContent>
-              {v.channel === "email" ? <EmailPreview subject={v.subject} body={v.body} html={v.html_body} /> : <WhatsAppBubble text={waTemplate ? renderPositional(waTemplate.body, waTemplate.meta_param_mapping) : ""} header={waTemplate?.meta_template_name ?? undefined} />}
+              {v.channel === "email" ? <EmailPreview subject={v.subject} body={v.body} html={v.html_body} /> : <WhatsAppBubble text={waTemplate ? renderPositional(waTemplate.body, waTemplate.meta_param_mapping) : ""} header={waTemplate?.meta_template_name ?? undefined} hasImage={waTemplate?.header_type === "IMAGE"} />}
             </CardContent>
           </Card>
           {v.channel === "email" && (

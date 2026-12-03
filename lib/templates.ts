@@ -3,7 +3,8 @@ import { z } from "zod";
 import { execute, query, queryOne, parseJson } from "./db";
 import { detectVariables, unknownVariables, VARIABLES, SAMPLE_DATA, render, escapeHtml, textToHtml, htmlToText, type PersonalizationData } from "./personalize";
 import { ApiError } from "./api";
-import { fetchTemplates, submitTemplate, editTemplate, getTemplateStatus, whatsappSimulated } from "./providers/whatsapp";
+import { fetchTemplates, submitTemplate, editTemplate, getTemplateStatus, uploadSampleImage, whatsappSimulated } from "./providers/whatsapp";
+import { getMedia, getMediaData, mediaUrl } from "./media";
 import { integrationStatus } from "./env";
 
 export const META_STATUSES = ["NOT_SUBMITTED", "PENDING", "APPROVED", "REJECTED", "PAUSED", "DISABLED", "IN_APPEAL", "PENDING_DELETION", "DELETED", "LIMIT_EXCEEDED"] as const;
@@ -23,6 +24,8 @@ export const templateInputSchema = z
     meta_language: z.string().trim().max(15).default("en_US"),
     meta_category: z.enum(["MARKETING", "UTILITY", "AUTHENTICATION"]).default("MARKETING"),
     meta_param_mapping: z.array(variableName).max(20).default([]),
+    header_type: z.enum(["NONE", "IMAGE"]).default("NONE"),
+    header_media_id: z.number().int().positive().nullable().default(null),
   })
   .superRefine((t, ctx) => {
     if (t.channel === "email") {
@@ -31,6 +34,7 @@ export const templateInputSchema = z
       const unknown = unknownVariables(t.subject, t.body, t.html_body);
       if (unknown.length) ctx.addIssue({ code: "custom", path: ["body"], message: `Unknown variables: ${unknown.map((u) => `{{${u}}}`).join(", ")}` });
     } else {
+      if (t.header_type === "IMAGE" && !t.header_media_id) ctx.addIssue({ code: "custom", path: ["header_media_id"], message: "Upload the image to show above the message." });
       if (!t.body.trim()) ctx.addIssue({ code: "custom", path: ["body"], message: "Write the message text." });
       else {
         // Meta review rules — checked here so templates aren't rejected for formatting.
@@ -81,6 +85,8 @@ export type TemplateRow = {
   meta_category: string | null;
   meta_status: string;
   meta_param_mapping: string[];
+  header_type: "NONE" | "IMAGE";
+  header_media_id: number | null;
   meta_last_synced_at: Date | null;
   created_at: Date;
   updated_at: Date;
@@ -122,14 +128,23 @@ function columns(t: TemplateInput) {
     wa ? t.meta_language : null,
     wa ? t.meta_category : null,
     wa ? JSON.stringify(t.meta_param_mapping) : null,
+    wa ? t.header_type : "NONE",
+    wa && t.header_type === "IMAGE" ? t.header_media_id : null,
   ];
+}
+
+/** Public URL of a template's header image, or undefined when it has none. */
+export async function headerImageUrl(t: Pick<TemplateRow, "header_type" | "header_media_id">): Promise<string | undefined> {
+  if (t.header_type !== "IMAGE" || !t.header_media_id) return undefined;
+  const m = await getMedia(t.header_media_id);
+  return m ? mediaUrl(m) : undefined;
 }
 
 export async function createTemplate(t: TemplateInput, userId: number): Promise<number> {
   try {
     const res = await execute(
-      `INSERT INTO message_templates (name, description, channel, status, subject, body, html_body, variables, meta_template_name, meta_language, meta_category, meta_param_mapping, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO message_templates (name, description, channel, status, subject, body, html_body, variables, meta_template_name, meta_language, meta_category, meta_param_mapping, header_type, header_media_id, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [...columns(t), userId],
     );
     return res.insertId;
@@ -145,7 +160,8 @@ export async function updateTemplate(id: number, t: TemplateInput): Promise<void
   if (existing.channel !== t.channel) throw new ApiError(400, "A template's channel cannot be changed.");
   const wa = t.channel === "whatsapp";
   const identityChanged = wa && (existing.meta_template_name !== t.meta_template_name || existing.meta_language !== t.meta_language);
-  const textChanged = wa && !identityChanged && (existing.body !== t.body || existing.meta_category !== t.meta_category);
+  // Swapping the image itself needs no new approval — only adding/removing the image header does.
+  const textChanged = wa && !identityChanged && (existing.body !== t.body || existing.meta_category !== t.meta_category || existing.header_type !== t.header_type);
   // A new name/language is a different Meta template; edited text keeps the Meta id so it can be re-submitted as an edit.
   const reset = identityChanged
     ? ", meta_status = 'NOT_SUBMITTED', meta_template_id = NULL, meta_last_synced_at = NULL"
@@ -154,7 +170,7 @@ export async function updateTemplate(id: number, t: TemplateInput): Promise<void
       : "";
   await execute(
     `UPDATE message_templates SET name = ?, description = ?, channel = ?, status = ?, subject = ?, body = ?, html_body = ?, variables = ?,
-            meta_template_name = ?, meta_language = ?, meta_category = ?, meta_param_mapping = ?
+            meta_template_name = ?, meta_language = ?, meta_category = ?, meta_param_mapping = ?, header_type = ?, header_media_id = ?
             ${reset}
       WHERE id = ?`,
     [...columns(t), id],
@@ -175,24 +191,26 @@ export async function syncWhatsAppTemplates(userId: number): Promise<{ updated: 
   );
   for (const t of remote) {
     const body = t.components?.find((c) => c.type === "BODY")?.text ?? "";
+    const headerType = t.components?.some((c) => c.type === "HEADER" && c.format === "IMAGE") ? "IMAGE" : "NONE";
     const category = ["MARKETING", "UTILITY", "AUTHENTICATION"].includes(t.category) ? t.category : null;
     const local = localWa.find((l) => l.meta_template_name === t.name && l.meta_language === t.language);
     if (local) {
       await execute(
-        "UPDATE message_templates SET meta_status = ?, meta_template_id = ?, meta_category = ?, body = ?, meta_last_synced_at = UTC_TIMESTAMP() WHERE id = ?",
-        [t.status, t.id, category, body, local.id],
+        "UPDATE message_templates SET meta_status = ?, meta_template_id = ?, meta_category = ?, body = ?, header_type = ?, meta_last_synced_at = UTC_TIMESTAMP() WHERE id = ?",
+        [t.status, t.id, category, body, headerType, local.id],
       );
       updated++;
     } else {
       const n = positionalCount(body);
       await execute(
-        `INSERT INTO message_templates (name, description, channel, status, body, variables, meta_template_name, meta_template_id, meta_language, meta_category, meta_status, meta_param_mapping, meta_last_synced_at, created_by)
-         VALUES (?, ?, 'whatsapp', ?, ?, '[]', ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), ?)`,
+        `INSERT INTO message_templates (name, description, channel, status, body, header_type, variables, meta_template_name, meta_template_id, meta_language, meta_category, meta_status, meta_param_mapping, meta_last_synced_at, created_by)
+         VALUES (?, ?, 'whatsapp', ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), ?)`,
         [
           t.name.replace(/_/g, " "),
           "Imported from Meta",
-          n === 0 ? "active" : "draft",
+          n === 0 && headerType === "NONE" ? "active" : "draft",
           body,
+          headerType,
           t.name,
           t.id,
           t.language,
@@ -238,8 +256,14 @@ export async function submitTemplateToMeta(id: number): Promise<{ status: string
     category: t.meta_category as "MARKETING" | "UTILITY" | "AUTHENTICATION",
     body: t.body,
     examples: t.meta_param_mapping.map((v) => String(SAMPLE_DATA[v as keyof PersonalizationData] ?? "Ahmed")),
+    headerHandle: undefined as string | undefined,
   };
   try {
+    if (t.header_type === "IMAGE") {
+      const img = t.header_media_id ? await getMediaData(t.header_media_id) : null;
+      if (!img) throw new ApiError(400, "Upload the header image first.");
+      submission.headerHandle = await uploadSampleImage(img.data, img.mime_type, img.file_name);
+    }
     if (t.meta_template_id) {
       await editTemplate(t.meta_template_id, submission);
       await execute("UPDATE message_templates SET meta_status = 'PENDING', meta_last_synced_at = UTC_TIMESTAMP() WHERE id = ?", [id]);
