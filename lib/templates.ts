@@ -321,7 +321,9 @@ export async function applyTemplateStatusWebhook(v: { event?: string; message_te
 }
 
 export function whatsappParams(mapping: string[], data: PersonalizationData): string[] {
-  return mapping.map((v) => (data[v as keyof PersonalizationData] ?? "").toString().trim() || "-");
+  // Meta rejects empty parameters; customers without a name are greeted as "there" ("Hi there, …").
+  const NAME_FIELDS = new Set(["first_name", "last_name", "full_name"]);
+  return mapping.map((v) => (data[v as keyof PersonalizationData] ?? "").toString().trim() || (NAME_FIELDS.has(v) ? "there" : "-"));
 }
 
 /** Renders a Meta template body with {{n}} replaced by the mapped customer fields. */
